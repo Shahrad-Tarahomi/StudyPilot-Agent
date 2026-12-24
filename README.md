@@ -1,4 +1,4 @@
-# StudyPilot
+# StudyPilot-Agent
 
 Ask about a specific slide or PDF page and get a step-by-step explanation in Persian or English. StudyPilot pairs a local Streamlit app with a Groq-hosted language model. It can also answer Persian questions typed in Latin letters (Finglish).
 
