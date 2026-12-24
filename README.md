@@ -4,15 +4,29 @@ Ask about a specific slide or PDF page and get a step-by-step explanation in Per
 
 [راهنمای فارسی](docs/FA.md) · [Setup](#setup) · [Data and privacy](#data-and-privacy) · [Tests](#tests)
 
-## Try a study session
+## Your first study session
 
-1. Upload a text-based PDF or PowerPoint deck in the sidebar and click **Save Documents**.
-2. Ask **Which lectures do I have?** Then try a question with the exact filename and page or slide number.
-3. Rename the chat with the pencil icon. Reopen it from **Chat History** after restarting the app.
+After [setup](#setup), you can start chatting without uploading a file. Try this prompt in English or Persian.
 
-> Explain slide 9 of `Lecture03.pptx`. Give me a C example and label anything you add beyond the slide.
+> Explain the difference between `=` and `==` in C. Show me a short example, then give me one practice question.
 
-> صفحهٔ ۳ فایل `Calculus.pdf` رو به زبان ساده توضیح بده و ازش دو سؤال تمرینی بساز.
+### Study with your own files
+
+The document list starts empty. No course materials are bundled with StudyPilot.
+
+1. In **Upload Documents**, choose one PDF with selectable text or one PowerPoint file (`.pptx`). Click **Save Documents**.
+2. Check that the filename appears under **My Documents**. If the first page or slide is a cover, pick a number with lesson content instead.
+3. Try the matching prompt below. If you have several files, include the exact filename shown in the sidebar.
+
+**PDF**
+
+> Summarize page 1 of my PDF in three bullet points. Include the filename and page number.
+
+**PowerPoint**
+
+> Explain slide 1 of my presentation in plain language. Give me one example of your own and label it separately.
+
+Use the pencil icon to name the conversation. You can return to it later from **Chat History**.
 
 A page means its position in the PDF, counting the cover as page 1. Check important answers against the original, especially equations and code.
 
