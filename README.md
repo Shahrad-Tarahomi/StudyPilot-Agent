@@ -1,6 +1,8 @@
 # StudyPilot-Agent
 
-Ask about a specific slide or PDF page and get a step-by-step explanation in Persian or English. StudyPilot pairs a local Streamlit app with a Groq-hosted language model. It can also answer Persian questions typed in Latin letters (Finglish).
+StudyPilot is a Persian-first study assistant for your PDFs and PowerPoint slides. Ask a general question or look up a concept across several files. Open **Sources** to compare the answer with the text of a page or slide.
+
+The Streamlit app stores files and the search index on your computer. Groq generates answers from the prompts and excerpts sent to it.
 
 [راهنمای فارسی](docs/FA.md) · [Setup](#setup) · [Data and privacy](#data-and-privacy) · [Tests](#tests)
 
@@ -8,25 +10,23 @@ Ask about a specific slide or PDF page and get a step-by-step explanation in Per
 
 After [setup](#setup), you can start chatting without uploading a file. Try this prompt in English or Persian.
 
-> Explain the difference between `=` and `==` in C. Show me a short example, then give me one practice question.
+> Explain the difference between `=` and `==` in C. Show me a short example in English.
 
 ### Study with your own files
 
 The document list starts empty. No course materials are bundled with StudyPilot.
 
 1. In **Upload Documents**, choose one PDF with selectable text or one PowerPoint file (`.pptx`). Click **Save Documents**.
-2. Check that the filename appears under **My Documents**. If the first page or slide is a cover, pick a number with lesson content instead.
-3. Try the matching prompt below. If you have several files, include the exact filename shown in the sidebar.
+2. Wait for **Indexed** under **My Documents**. The first run downloads the multilingual E5 embedding model. This may take a few minutes.
+3. Pick a concept from your document. For example, if it covers C functions, ask the question below.
 
-**PDF**
+> طبق جزوه، متغیر محلی کجا تعریف می‌شود؟
 
-> Summarize page 1 of my PDF in three bullet points. Include the filename and page number.
+For a specific location, include your filename and page or slide number. For example, replace the sample filename in this request with your own.
 
-**PowerPoint**
+> Summarize page 2 of my PDF notes.pdf. Quote the supporting text.
 
-> Explain slide 1 of my presentation in plain language. Give me one example of your own and label it separately.
-
-Use the pencil icon to name the conversation. You can return to it later from **Chat History**.
+Use the chat options menu to rename or delete conversations. General answers can stream as they arrive. Document-based answers appear after the app checks that the cited text occurs in the retrieved excerpts. A matching quotation alone does not establish that the model interpreted it correctly.
 
 A page means its position in the PDF, counting the cover as page 1. Check important answers against the original, especially equations and code.
 
@@ -61,13 +61,20 @@ Open the local URL printed by Streamlit. Stop it with Ctrl+C. The terminal clien
 
 ## How a question reaches a document
 
-For a question about a slide, the model can request `list_documents` to identify a filename, then `read_powerpoint` to extract that slide. The Python agent executes registered tools and sends their results back to the model. The same loop handles PDF pages via `read_pdf`. Each turn allows up to five model requests.
+The agent can read an individual page or slide, list files, or search for a concept. The search tool combines multilingual E5 embeddings, BM25 text matches and matches on likely headings. Reciprocal rank fusion merges these rankings. A rule-based reranker rewards relevant headings. The optional cross-encoder is outside the default search path.
+
+- **Indexing** splits each page or slide into overlapping chunks and stores text, metadata and embeddings in SQLite. Uploads update one document at a time. A version counter invalidates cached vectors and term counts after edits.
+- **Chat** uses recent turns and a rolling summary of older messages. Long conversations can require extra Groq requests.
+- **Attribution** checks source IDs and matching excerpts. Retrieval can miss relevant material. Verify important claims in the original file.
+
+To rebuild the index from files already in `documents/`, run `python build_index.py` from the project directory with the environment active.
 
 | Component | Responsibility |
 | --- | --- |
 | `app.py` and `main.py` | Streamlit UI and terminal entry point |
 | `agent/core.py` | Conversation state and tool calls |
 | `agent/prompts.py` | Tutoring and source attribution instructions |
+| `rag/` | Document processing, indexing, ranking and citation checks |
 | `tools/` | File validation, document readers, tool schemas and registry |
 | `database/memory.py` | Save, load, rename and delete web chats in SQLite |
 
@@ -75,15 +82,15 @@ For a question about a slide, the model can request `list_documents` to identify
 
 - Designed for **one person on a local machine**. The app binds to localhost by default. There are no user accounts or per-user data boundaries. Anyone with access to the running app can view the shared files and chat history.
 - Uploads stay in `documents/`. The agent can send prompts, conversation history, filenames and extracted text to Groq. Use trusted documents that you have permission to share.
-- Web conversations are stored in plain SQLite at `database/study.db`. Reopening a chat restores questions and final answers. Deleting a chat leaves uploaded documents in place.
+- Web conversations are stored in plain SQLite at `database/study.db`. Reopening a chat restores questions and final answers. Deleting a chat leaves uploaded documents in place. Removing a document leaves excerpts already saved in chat history. The search index in `database/vectors.db` also contains plaintext excerpts.
 - Keep your key in `.env`. The repository excludes local credentials, uploads and database files. Always check staged changes before publishing.
 
 ## Scope and limits
 
-- PDF and PPTX uploads up to 25 MiB per file. Duplicate filenames are rejected.
-- The PDF reader returns up to 4,000 characters per page and flags truncated text. Password-protected uploads are rejected.
+- PDF and PPTX uploads up to 25 MiB per file. Uploading identical content under the same name reindexes the file. Rename a different file before uploading it under an existing name.
+- Direct PDF lookup returns up to 4,000 characters per page. Indexing uses the available extracted text. Password-protected uploads are rejected.
 - The slide reader extracts text frames. Scans, diagrams, tables and equation layouts may be missing or incomplete.
-- Page and slide lookup are available today. Semantic search across lectures and OCR are planned.
+- Scanned pages require external OCR. The app expects selectable text.
 
 ## Troubleshooting
 
@@ -99,7 +106,8 @@ For a question about a slide, the model can request `list_documents` to identify
 From the project directory, run the following with the virtual environment active.
 
 ```bash
-python -m unittest discover -s tests -v
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q
 ```
 
 The tests use temporary documents and a simulated model. They require no live Groq credentials. GitHub Actions runs the suite on pushes and pull requests.

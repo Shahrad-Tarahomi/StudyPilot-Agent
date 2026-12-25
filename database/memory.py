@@ -1,5 +1,5 @@
 import sqlite3
-
+import json
 from pathlib import Path
 from contextlib import closing
 
@@ -29,15 +29,54 @@ def init_db():
                 title TEXT NOT NULL
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS chat_summaries (
+                chat_id TEXT PRIMARY KEY,
+                summary TEXT NOT NULL,
+                summarized_count INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        columns = db.execute(
+            "PRAGMA table_info(turns)"
+        ).fetchall()
 
-def save_turn(chat_id, question, answer):
+        column_names = [
+            column[1] for column in columns
+        ]
+
+        if "sources" not in column_names:
+
+            db.execute("""
+                ALTER TABLE turns
+                ADD COLUMN sources TEXT
+                NOT NULL DEFAULT '[]'
+            """)
+def save_turn(
+    chat_id,
+    question,
+    answer,
+    sources=None
+):
 
     with closing(sqlite3.connect(DB)) as db, db:
 
         db.execute("""
-            INSERT INTO turns(chat_id, question, answer)
-            VALUES (?, ?, ?)
-        """, (chat_id, question, answer))
+            INSERT INTO turns(
+                chat_id,
+                question,
+                answer,
+                sources
+            )
+            VALUES (?, ?, ?, ?)
+        """, (
+            chat_id,
+            question,
+            answer,
+            json.dumps(
+                sources or [],
+                ensure_ascii=False
+            )
+        ))
 
 def list_chats():
 
@@ -55,7 +94,6 @@ def list_chats():
             ORDER BY t.id DESC
         """).fetchall()
 
-
 def load_chat(chat_id):
 
     messages = []
@@ -63,13 +101,13 @@ def load_chat(chat_id):
     with closing(sqlite3.connect(DB)) as db:
 
         rows = db.execute("""
-            SELECT question, answer
+            SELECT question, answer, sources
             FROM turns
             WHERE chat_id = ?
             ORDER BY id
         """, (chat_id,))
 
-        for question, answer in rows:
+        for question, answer, sources in rows:
 
             messages.append({
                 "role": "user",
@@ -78,7 +116,8 @@ def load_chat(chat_id):
 
             messages.append({
                 "role": "assistant",
-                "content": answer
+                "content": answer,
+                "sources": json.loads(sources or "[]")
             })
 
     return messages
@@ -96,6 +135,11 @@ def delete_chat(chat_id):
             "DELETE FROM chat_titles WHERE chat_id = ?",
             (chat_id,)
         )
+        db.execute(
+            "DELETE FROM chat_summaries WHERE chat_id = ?",
+            (chat_id,)
+        )
+
 
 def rename_chat(chat_id, title):
 
@@ -105,3 +149,37 @@ def rename_chat(chat_id, title):
             INSERT OR REPLACE INTO chat_titles
             (chat_id, title) VALUES (?, ?)
         """, (chat_id, title))
+
+def save_summary(chat_id, summary, summarized_count):
+
+    with closing(sqlite3.connect(DB)) as db, db:
+
+        db.execute("""
+            INSERT OR REPLACE INTO chat_summaries (
+                chat_id,
+                summary,
+                summarized_count
+            )
+            VALUES (?, ?, ?)
+        """, (
+            chat_id,
+            summary,
+            summarized_count
+        ))
+
+
+def load_summary(chat_id):
+
+    with closing(sqlite3.connect(DB)) as db:
+
+        row = db.execute("""
+            SELECT summary, summarized_count
+            FROM chat_summaries
+            WHERE chat_id = ?
+        """, (chat_id,)).fetchone()
+
+        if row:
+
+            return row[0], row[1]
+
+        return "", 0

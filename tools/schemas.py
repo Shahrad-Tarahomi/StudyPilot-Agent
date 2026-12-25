@@ -75,3 +75,56 @@ TOOLS.append(
         }
     }
 )
+TOOLS.append(
+    {
+        "type": "function",
+
+        "function": {
+
+            "name": "search_documents",
+
+            "description": (
+                "Search university lecture materials "
+                "using multilingual semantic retrieval. "
+                "Generate a focused search query and "
+                "its English academic equivalent."
+            ),
+
+            "parameters": {
+
+                "type": "object",
+
+                "properties": {
+
+                    "query": {
+
+                        "type": "string",
+
+                        "description": (
+                            "A focused search query in "
+                            "the student's original language."
+                        )
+                    },
+
+                    "english_query": {
+
+                        "type": "string",
+
+                        "description": (
+                            "An accurate English academic "
+                            "search query using standard "
+                            "technical terminology."
+                        )
+                    }
+                },
+
+                "required": [
+                    "query",
+                    "english_query"
+                ],
+
+                "additionalProperties": False
+            }
+        }
+    }
+)

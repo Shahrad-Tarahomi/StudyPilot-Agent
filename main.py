@@ -1,5 +1,5 @@
 from agent.core import StudyAgent
-
+from agent.api_errors import error_message
 
 def main():
 
@@ -18,9 +18,21 @@ def main():
         if not user_input:
             continue
 
-        answer = agent.chat(user_input)
+        try:
 
-        print(f"\nStudyPilot: {answer}\n")
+            answer = agent.chat(user_input)
+
+            print(f"\nStudyPilot: {answer}\n")
+
+        except Exception as error:
+
+            print(
+                f"\nError: {error_message(error)}\n"
+            )
+
+            print(
+                f"[DEBUG] {type(error).__name__}"
+            )
 
 
 if __name__ == "__main__":

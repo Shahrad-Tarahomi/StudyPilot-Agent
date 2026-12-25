@@ -88,9 +88,13 @@ class StudyTests(unittest.TestCase):
         call = SimpleNamespace(id="1", function=SimpleNamespace(name="list_documents", arguments="{}"))
         def reply(calls, content):
             message = SimpleNamespace(tool_calls=calls, content=content)
-            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+            return SimpleNamespace(usage=None, choices=[
+                SimpleNamespace(message=message, finish_reason="tool_calls" if calls else "stop")
+            ])
         client.chat.completions.create.side_effect = [reply([call], None), reply([], "No files")]
         agent = StudyAgent()
         self.assertEqual(agent.chat("List files"), "No files")
-        self.assertEqual(agent.messages[-2]["content"], "[]")
-        self.assertEqual(agent.messages[-2]["tool_call_id"], "1")
+        messages = client.chat.completions.create.call_args_list[1].kwargs["messages"]
+        self.assertEqual(messages[-1]["content"], "[]")
+        self.assertEqual(messages[-1]["tool_call_id"], "1")
+        self.assertEqual(agent.messages[-1]["content"], "No files")
