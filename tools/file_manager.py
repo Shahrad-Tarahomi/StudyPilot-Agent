@@ -5,7 +5,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 DOCUMENTS_DIR = BASE_DIR / "documents"
 
-SUPPORTED_EXTENSIONS = {".pdf", ".pptx"}
+SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".docx", ".txt"}
 
 
 def list_documents() -> list[str]:

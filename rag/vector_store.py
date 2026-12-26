@@ -20,7 +20,7 @@ def get_connection():
     return sqlite3.connect(DB_PATH)
 
 def initialize_database():
-
+    
     connection = get_connection()
 
     try:

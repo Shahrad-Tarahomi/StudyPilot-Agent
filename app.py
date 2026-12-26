@@ -1,3 +1,4 @@
+# StudyPilot recovery v2
 from uuid import uuid4
 from database.memory import rename_chat
 from database.memory import (
@@ -151,7 +152,7 @@ def confirm_delete_document(filename):
 
     st.caption(
         "The original file and its embeddings "
-        "will be deleted. Saved chats may retain excerpts."
+        "will be permanently deleted."
     )
 
     col1, col2 = st.columns(2)
@@ -244,13 +245,7 @@ with st.sidebar:
 
                 st.session_state.agent = StudyAgent()
                 st.session_state.agent.messages.extend(
-                    [
-                        {
-                            "role": message["role"],
-                            "content": message["content"]
-                        }
-                        for message in history
-                    ]
+                    StudyAgent.history_message(message) for message in history
                 )
 
                 st.rerun()
@@ -281,7 +276,7 @@ with st.sidebar:
                     type="tertiary"
                 ):
                     confirm_delete(chat_id)
-
+            
 
     st.divider()
     st.subheader("📤 Upload Documents")
@@ -500,7 +495,7 @@ def display_sources(sources):
             with st.container(border=True):
 
                 st.markdown(
-                    f"**[S{source.get('source_id', index)}] {filename}**"
+                    f"**[{index}] {filename}**"
                 )
 
                 if "slide_number" in metadata:
@@ -535,7 +530,7 @@ def display_sources(sources):
                 if source.get("quote"):
 
                     st.caption(
-                        f"Verified excerpt [S{source['source_id']}]"
+                        f"Matching excerpt [S{source['source_id']}]"
                     )
 
                     st.info(source["quote"])
@@ -549,6 +544,15 @@ st.caption(
     "Learn smarter, explore your documents and master your courses."
 )
 
+
+lesson_file = None
+options = [f for f in list_documents() if f.lower().endswith((".pptx", ".pdf"))]
+if options:
+    with st.expander("تدریس کامل جزوه", icon=":material/school:"):
+        chosen = st.selectbox("فایل درس", options)
+        st.caption("متن فایل برای تدریس به مدل فرستاده می‌شه. درس کامل چند درخواست مصرف می‌کنه.")
+        if st.button("شروع تدریس", icon=":material/play_arrow:"):
+            lesson_file = chosen
 
 # Display previous messages
 
@@ -570,9 +574,38 @@ for message in st.session_state.messages:
                 st.caption(
                     f":material/toll: {tokens:,} tokens"
                 )
-# Chat input
-if prompt := st.chat_input("سؤالت رو اینجا بنویس..."):
-
+                if message.get("usage"):
+                    st.caption(" · ".join(f"{key} {count:,}" for key,count in message["usage"].items()))
+# Keep the failed question in this conversation only.
+failed = st.session_state.get("failed_turn")
+if failed and failed["chat_id"] != st.session_state.chat_id:
+    st.session_state.pop("failed_turn", None)
+    failed = None
+prompt = st.chat_input("سؤالت رو اینجا بنویس...")
+if lesson_file:
+    prompt = f"فایل {lesson_file} رو از اول تا آخر با مثال درس بده."
+if failed and not prompt:
+    with st.chat_message("user"):
+        st.markdown(failed["prompt"])
+    if failed.get("preview"):
+        with st.chat_message("assistant"):
+            st.markdown(failed["preview"])
+            display_sources(failed.get("refs", []))
+    st.warning(failed["message"])
+    if failed.get("originals"):
+        with st.expander("متن اصلی بخش‌های بدون توضیح"):
+            for label, pos, text in failed["originals"]:
+                st.caption(f"{label} {pos}")
+                st.text(text)
+    if st.button("تلاش دوباره", icon=":material/refresh:"):
+        st.session_state.retry_turn = st.session_state.pop("failed_turn")
+        st.rerun()
+retry = st.session_state.pop("retry_turn", None)
+if retry and retry["chat_id"] == st.session_state.chat_id and not prompt:
+    prompt = retry["prompt"]
+    lesson_file = retry.get("file")
+if prompt:
+    st.session_state.pop("failed_turn", None)
     with st.chat_message("user"):
         st.markdown(prompt)
 
@@ -582,6 +615,9 @@ if prompt := st.chat_input("سؤالت رو اینجا بنویس..."):
     })
 
     agent = st.session_state.agent
+    agent.lesson_preview = ""
+    agent.lesson_gaps = []
+    agent.lesson_originals = []
     previous_length = len(agent.messages)
 
     with st.chat_message("assistant"):
@@ -596,7 +632,7 @@ if prompt := st.chat_input("سؤالت رو اینجا بنویس..."):
                     text + " ▌"
                 )
 
-                time.sleep(0.04)
+                time.sleep(0.45 if getattr(agent,"active_lesson",None) else 0.04)
 
             else:
 
@@ -608,7 +644,7 @@ if prompt := st.chat_input("سؤالت رو اینجا بنویس..."):
                 answer = agent.chat(
                     prompt,
                     chat_id=st.session_state.chat_id,
-                    on_text=update_response
+                    lesson_file=lesson_file, on_text=update_response
                 )
 
                 save_turn(
@@ -624,6 +660,7 @@ if prompt := st.chat_input("سؤالت رو اینجا بنویس..."):
                 "role": "assistant",
                 "content": answer,
                 "sources": agent.last_sources,
+                "usage": agent.usage.copy(),
                 "tokens": agent.last_tokens
             })
 
@@ -635,13 +672,35 @@ if prompt := st.chat_input("سؤالت رو اینجا بنویس..."):
 
             del agent.messages[previous_length:]
 
+            # Keep a partial lesson in history, so "continue" knows the file and slide.
+            if agent.lesson_preview and agent.last_sources:
+                meta = agent.last_sources[-1]["metadata"]
+                last = meta.get("slide_number") or meta.get("page_number") or meta.get("section_number")
+                partial = (agent.lesson_preview + f"\n\n> درس بعد از اسلاید {last} قطع شد. "
+                           f"برای ادامه بنویس: از اسلاید {last + 1} به بعد رو بگو")
+                save_turn(st.session_state.chat_id, prompt, partial, agent.last_sources)
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": partial, "sources": agent.last_sources})
+                agent.messages.extend([{"role": "user", "content": prompt}, agent.history_message(
+                    {"role": "assistant", "content": partial, "sources": agent.last_sources})])
+                print("[ERROR] partial lesson:", type(error).__name__)
+                st.rerun()
+
             st.session_state.messages.pop()
 
-            st.error(
-                error_message(error),
-                icon=":material/error:"
-            )
-
-            print(
-                f"[ERROR] {type(error).__name__}"
-            )
+            notice = error_message(error)
+            if getattr(error,"reason",None) == "missing_evidence" and agent.lesson_gaps:
+                positions = "، ".join(map(str,dict.fromkeys(agent.lesson_gaps)))
+                notice = f"بخش‌های باقی‌مانده {positions} هستند. برای تکمیلشون «تلاش دوباره» رو بزن."
+            st.session_state.failed_turn = {
+                "preview": agent.lesson_preview,
+                "originals": agent.lesson_originals,
+                "refs": agent.last_sources if agent.lesson_preview else [],
+                "chat_id": st.session_state.chat_id,
+                "prompt": prompt,
+                "file": getattr(agent,"active_lesson",None),
+                "message": notice
+            }
+            print("[ERROR]", type(error).__name__, getattr(error, "stage", ""),
+                  getattr(error, "reason", "") if type(error).__name__ == "IncompleteReply" else "")
+            st.rerun()

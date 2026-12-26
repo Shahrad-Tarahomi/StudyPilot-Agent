@@ -140,7 +140,7 @@ def delete_chat(chat_id):
             (chat_id,)
         )
 
-
+        
 def rename_chat(chat_id, title):
 
     with closing(sqlite3.connect(DB)) as db, db:

@@ -54,6 +54,55 @@ def process_pdf(file_path: Path) -> list[dict]:
 
 def process_powerpoint(file_path: Path) -> list[dict]:
 
+    """Extract and chunk all PowerPoint slides."""
+
+    documents = []
+
+    presentation = Presentation(file_path)
+
+    for slide_number, slide in enumerate(
+        presentation.slides,
+        start=1
+    ):
+
+        texts = []
+
+        for shape in slide.shapes:
+
+            if shape.has_text_frame:
+
+                text = shape.text.strip()
+
+                if text:
+                    texts.append(text)
+
+        full_text = "\n".join(texts)
+
+        if not full_text:
+            continue
+
+        chunks = chunk_text(full_text)
+
+        for index, chunk in enumerate(chunks):
+
+            document = {
+                "id": f"{file_path.name}:{slide_number}:{index}",
+
+                "text": chunk,
+
+                "metadata": {
+                    "filename": file_path.name,
+                    "file_type": "pptx",
+                    "slide_number": slide_number,
+                    "chunk_index": index
+                }
+            }
+
+            documents.append(document)
+
+    return documents
+def process_powerpoint(file_path: Path) -> list[dict]:
+
     """Extract and chunk PowerPoint slides."""
 
     documents = []

@@ -22,7 +22,7 @@ TOOLS = [
             "description": (
                 "Read the text content of a specific slide "
                 "from a PowerPoint presentation. "
-                "Use the exact filename returned by list_documents."
+                "Use the exact filename in the catalog."
             ),
             "parameters": {
                 "type": "object",
@@ -128,3 +128,33 @@ TOOLS.append(
         }
     }
 )
+
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "read_full_document",
+        "description": "Summarize, quiz, briefly review or compare a file. For full teaching use teach_lecture. Resolve follow-ups from history. Use the exact catalog filename.",
+        "parameters": {
+            "type": "object",
+            "properties": {"filename": {"type": "string"}},
+            "required": ["filename"],
+            "additionalProperties": False
+        }
+    }
+})
+
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "teach_lecture",
+        "description": "Teach one entire lecture or explain a named lecture in Persian, slide by slide, optionally only a slide range. Use this alone.",
+        "parameters": {
+            "type": "object",
+            "properties": {"filename": {"type":"string"},
+                "start_slide": {"type":"integer", "description": "First slide, 1 if not specified"},
+                "end_slide": {"type":"integer", "description": "Last slide, 9999 if not specified"}},
+            "required": ["filename", "start_slide", "end_slide"],
+            "additionalProperties": False
+        }
+    }
+})
