@@ -30,6 +30,12 @@ Use the chat options menu to rename or delete conversations. General answers can
 
 A page means its position in the PDF, counting the cover as page 1. Check important answers against the original, especially equations and code.
 
+### Learn a complete lecture
+
+Open **تدریس کامل جزوه**, select a PDF or PPTX and click **شروع تدریس**. StudyPilot processes up to six slides or pages per request and shows the lesson in order. You can also ask in Persian or Finglish. For example, try “همین جزوه رو از اول با مثال درس بده”.
+
+Full lessons send extracted text to Groq and can use multiple requests. If a section fails, use **تلاش دوباره** in the same session to reuse completed sections. Check the original text under **Sources**. A matching line confirms where the text came from, but the explanation can still contain mistakes.
+
 ## Setup
 
 Tested with Python 3.12. You need internet access and [your own Groq API key](https://console.groq.com/keys). Usage is subject to your account’s model access and limits. Open a terminal in the project folder containing `app.py`.

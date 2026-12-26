@@ -81,7 +81,7 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(file_manager.list_documents(), [])
 
     def test_tool_names(self):
-        self.assertEqual({tool["function"]["name"] for tool in TOOLS}, set(TOOL_REGISTRY))
+        self.assertEqual({tool["function"]["name"] for tool in TOOLS}, set(TOOL_REGISTRY) | {"teach_lecture"})
 
     @patch("agent.core.client")
     def test_agent_loop(self, client):
@@ -91,10 +91,9 @@ class StudyTests(unittest.TestCase):
             return SimpleNamespace(usage=None, choices=[
                 SimpleNamespace(message=message, finish_reason="tool_calls" if calls else "stop")
             ])
-        client.chat.completions.create.side_effect = [reply([call], None), reply([], "No files")]
+        client.chat.completions.create.return_value = reply([call], None)
         agent = StudyAgent()
-        self.assertEqual(agent.chat("List files"), "No files")
-        messages = client.chat.completions.create.call_args_list[1].kwargs["messages"]
-        self.assertEqual(messages[-1]["content"], "[]")
-        self.assertEqual(messages[-1]["tool_call_id"], "1")
-        self.assertEqual(agent.messages[-1]["content"], "No files")
+        result = agent.chat("List files")
+        self.assertEqual(result, "هنوز فایلی اضافه نشده.")
+        client.chat.completions.create.assert_called_once()
+        self.assertEqual(agent.messages[-1]["content"], result)

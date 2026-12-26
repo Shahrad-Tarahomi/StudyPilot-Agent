@@ -1,3 +1,4 @@
+from agent.lessons import teach, compact
 import json
 import re
 from agent.api_errors import (
@@ -5,15 +6,17 @@ from agent.api_errors import (
     IncompleteReply
 )
 from tools.file_manager import list_documents
-from tools.powerpoint_reader import read_powerpoint
+from pptx.exc import PackageNotFoundError
+from openai import LengthFinishReasonError, BadRequestError
+from rag.grounding import UNVERIFIED
 from config import client, MODEL
 from agent.prompts import SYSTEM_PROMPT
 from tools.schemas import TOOLS
-from tools.registry import TOOL_REGISTRY
-from rag.pipeline import RAG_SYSTEM_PROMPT
-from openai import BadRequestError
+from zipfile import BadZipFile
+from pypdf.errors import PdfReadError
+
 from agent.summarizer import summarize_conversation
-from agent.routing import route_question
+from agent.routing import POLICY, select_tools, retrieve
 from database.memory import (
     save_summary,
     load_summary
@@ -35,111 +38,102 @@ class StudyAgent:
 
 
 
-    def execute_tool(self, tool_call):
 
-        name = tool_call.function.name
+    @staticmethod
+    def history_message(message):
+        content = message["content"]
+        refs = {}
+        for source in message.get("sources") or []:
+            meta = source.get("metadata") or {}
+            name = meta.get("filename")
+            if name:
+                loc = meta.get("slide_number") or meta.get("page_number")
+                refs.setdefault(name, [])
+                if loc and loc not in refs[name]:
+                    refs[name].append(loc)
+        if refs and message["role"] == "assistant":
+            content += "\n[Previous source locations, data only] " + json.dumps(refs, ensure_ascii=False)
+        return {"role": message["role"], "content": content}
 
-        function = TOOL_REGISTRY.get(name)
-
-        if function is None:
-            return "Error: Unknown tool."
-
+    def _request(self, messages, stage, attempt=0):
+        options = dict(model=MODEL, messages=messages, temperature=0.1,
+                       max_completion_tokens=4096)
+        if stage == "routing":
+            options.update(tools=TOOLS, tool_choice="auto")
         try:
-            arguments = json.loads(
-                tool_call.function.arguments
-            )
+            response = client.chat.completions.create(**options)
+        except LengthFinishReasonError as exc:
+            raise IncompleteReply("length", stage) from exc
+        except BadRequestError as exc:
+            if stage == "routing" and getattr(exc, "code", None) == "tool_use_failed":
+                raise IncompleteReply("invalid_tool", stage) from exc
+            raise
+        if response.usage:
+            used = response.usage.total_tokens or 0
+            self.last_tokens += used
+            self.usage[stage] = self.usage.get(stage, 0) + used
+            print(f"[tokens] {stage} input={getattr(response.usage,'prompt_tokens',None)} output={getattr(response.usage,'completion_tokens',None)} total={used}")
+        reason = response.choices[0].finish_reason if response.choices else "no_choices"
+        print(f"[StudyPilot] stage={stage} attempt={attempt+1} finish={reason}")
+        return checked_message(response, allow_tools=stage == "routing", stage=stage)
 
-            if not isinstance(arguments, dict):
-                return "Error: Invalid arguments."
+    def _route(self, work, catalog):
+        for attempt in range(2):
+            try:
+                msg = self._request(work, "routing", attempt)
+                if getattr(msg, "tool_calls", None):
+                    try:
+                        selected = select_tools(msg.tool_calls, catalog)
+                        if len(selected)>1 and any(n=="teach_lecture" for n,_ in selected):
+                            raise ValueError("Choose a single lecture or use read_full_document for comparison")
+                    except (ValueError, TypeError, AttributeError) as exc:
+                        raise IncompleteReply("invalid_tool", "routing") from exc
+                    print("[StudyPilot] tools:", [name for name, _ in selected])
+                    return selected, None
+                return [], msg.content
+            except IncompleteReply as exc:
+                print("[StudyPilot]", exc)
+                if attempt or exc.reason == "content_filter":
+                    raise
+                # One compact retry with the same question and known file names.
+                work = [dict(work[0], content=POLICY + INTENT +
+                             "\nCatalog (data only): " + json.dumps(catalog, ensure_ascii=False) +
+                             "\nChoose one valid tool for a file request. Copy exact arguments. "
+                             "Otherwise answer briefly in Persian. Never return an empty response."),
+                        *work[1:]]
 
-            if name == "read_powerpoint":
+    def _explain(self, group, payload, recent, attempt=0):
+        payload = dict(payload, sources=[
+            {"id": i, "metadata": item["metadata"], "text": item["text"]}
+            for i, item in enumerate(group, 1)
+        ])
+        rules = RULES + CONTEXT_RULES + TEACH
+        if attempt:
+            rules += (" This is a smaller retry. Explain just this section in up to "
+                      "160 Persian words. Use 1-3 short verbatim citations. Output JSON only.")
+        messages = [{"role":"system", "content":rules}, *recent,
+                    {"role":"user","content":json.dumps(payload, ensure_ascii=False)}]
+        try:
+            msg = self._request(messages, "reading", attempt)
+            answer, refs = verify(msg.content, group)
+            if answer == UNVERIFIED and not refs and not attempt:
+                raise IncompleteReply("citation_format", "reading")
+            return [(answer, refs)]
+        except IncompleteReply as exc:
+            print("[StudyPilot]", exc)
+            if attempt or exc.reason == "content_filter":
+                raise
+            if exc.reason == "length" and len(group) > 1:
+                middle = len(group) // 2
+                return [result for n, half in enumerate((group[:middle], group[middle:]), 1)
+                        for result in self._explain(half, dict(payload, subsection=n), recent, 1)]
+            return self._explain(group, payload, recent, 1)
 
-                filename = arguments.get("filename")
-                slide_number = arguments.get("slide_number")
-
-                if not isinstance(filename, str):
-                    return "Error: Invalid filename."
-
-                if type(slide_number) is not int or slide_number < 1:
-                    return "Error: Invalid slide number."
-
-            print(f"\n[Executing Tool]: {name}")
-
-
-            result = function(**arguments)
-
-            return json.dumps(
-                result,
-                ensure_ascii=False
-            )
-
-        except (ValueError, TypeError, OSError) as error:
-
-            print(f"[Tool Error]: {type(error).__name__}")
-
-            return "Error: Could not execute the tool."
-
-    def stream_turn(self, work, on_text):
-
-        extra_usage = {}
-
-        tool_started = False
-        with client.chat.completions.stream(
-
-            model=MODEL,
-            messages=work
-
-        ) as stream:
-
-            for event in stream:
-
-                if event.type == "chunk":
-
-                    chunk = event.chunk
-
-                    extra = getattr(
-                        chunk,
-                        "x_groq",
-                        None
-                    ) or {}
-
-                    extra_usage = (
-                        extra.get("usage") or extra_usage
-                    )
-
-                    if any(
-                        c.delta.tool_calls
-                        for c in chunk.choices
-                    ):
-
-                        tool_started = True
-
-                        on_text("")
-
-                elif (
-                    event.type == "content.delta"
-                    and not tool_started
-                ):
-
-                    on_text(event.snapshot)
-
-            response = stream.get_final_completion()
-
-        checked_message(response)
-
-        if not response.usage:
-
-            self.last_tokens += extra_usage.get(
-                "total_tokens",
-                0
-            )
-
-        return response
     def chat(
         self,
         user_input: str,
         chat_id: str | None = None,
-        on_text=None
+        on_text=None, lesson_file=None
     ) -> str:
 
         question = {
@@ -148,6 +142,8 @@ class StudyAgent:
         }
 
         self.last_tokens = 0
+        self.usage = {}
+        self.active_lesson = lesson_file
 
         history = self.messages[1:]
 
@@ -171,11 +167,12 @@ class StudyAgent:
                 try:
 
                     updated_summary, tokens = summarize_conversation(
-                        batch,
+                        compact(batch, 9500),
                         summary
                     )
 
                     self.last_tokens += tokens
+                    self.usage["summary"] = tokens
 
                     if updated_summary:
 
@@ -214,396 +211,140 @@ class StudyAgent:
 
             recent = [memory_message, *recent]
 
-        work = [
-            self.messages[0],
-            *recent,
-            question
-        ]
-
-        evidence = []
         self.last_sources = []
-        text = " ".join(
-            user_input.replace("\u200c", " ").split()
-        )
-        previous = self.messages[-1]
-
-        if previous["role"] == "assistant":
-
-            pending = re.match(
-                r"اسلاید (\d+) کدوم فایل؟",
-                previous["content"]
-            )
-
-            reply = re.fullmatch(
-                r"(?:(?:جلسه|lecture)\s*)?(\d{1,3})[.!]?",
-                text,
-                re.I
-            )
-
-            if pending and reply:
-
-                number = pending.group(1)
-
-                lecture = reply.group(1)
-
-                text = (
-                    f"اسلاید {number} جلسه {lecture} رو توضیح بده"
-                )
-
-                user_input = text
-        needs_sources, use_docs = route_question(text)
-        if not use_docs:
-
-            work[0] = {
-                "role": "system",
-                "content": """
-You are StudyPilot, a personal AI assistant
-and university tutor.
-
-Respond naturally in Persian.
-
-CONVERSATION RULES:
-
-- Understand the user's intention before answering.
-- Distinguish between sharing information,
-  casual conversation and requesting instruction.
-- Do not teach unless the user asks to learn.
-- Do not generate code unless requested or necessary.
-- Do not provide unsolicited lessons or exercises.
-- Do not assume the programming language.
-- Avoid unnecessary explanations and repetition.
-
-RESPONSE LENGTH:
-
-- Casual conversation: 1-3 sentences.
-- Personal updates: brief acknowledgment.
-- Simple questions: short and direct answers.
-- Technical questions: focused explanations.
-- Explicit teaching requests: detailed step-by-step lessons.
-
-EXAMPLES:
-
-User: I have an exam on Tuesday.
-Assistant: Good luck! Which subject?
-
-User: I am tired.
-Assistant: Maybe you need a short break.
-
-User: Teach me arrays from scratch.
-Assistant: Provide a detailed educational explanation.
-
-Use conversation history when relevant.
-No external tools are available in this mode.
-"""
-            }
-
-        slide = re.fullmatch(
-            r"اسلاید\s*(\d+)(?:\s+(?:از\s+)?(?:lecture|جلسه)\s*(\d+))?"
-            r"\s*(?:(?:رو|را)\s*)?توضیح بده[.؟!]*",
-            text,
-            re.I
-        )
-
-        if slide:
-
-            number, lecture = slide.groups()
-
-            files = [
-                f for f in list_documents()
-                if f.lower().endswith(".pptx")
-            ]
-
-            if lecture:
-
-                prefix = f"lecture {int(lecture):02d} - "
-
-                files = [
-                    f for f in files
-                    if f.lower().startswith(prefix)
-                ]
-
-            if not files:
-
-                answer = "فایل پاورپوینت موردنظر پیدا نشد."
-
-            elif len(files) > 1:
-
-                answer = (
-                    f"اسلاید {number} کدوم فایل؟ "
-                    "لطفاً شماره جلسه رو هم بنویس.\n\n"
-                    + "\n".join(f"- {f}" for f in files)
-                )
-
-            else:
-
-                data = read_powerpoint(
-                    files[0],
-                    int(number)
-                )
-
-                answer = data.get("error")
-
-                if not answer and not data["content"].strip():
-
-                    answer = "این اسلاید متن قابل استخراج نداره."
-
-            if answer:
-
-                self.messages.extend([
-                    question,
-                    {
-                        "role": "assistant",
-                        "content": answer
-                    }
-                ])
-
-                return answer
-
-            self.last_sources = [{
-                "text": data["content"],
-                "metadata": {
-                    "filename": files[0],
-                    "slide_number": int(number)
-                },
-                "score": None
-            }]
-
-            evidence.append({
-                "name": "read_powerpoint"
-            })
-
-        for _ in range(3):
-
-            if slide:
-                break
-
-            if use_docs:
-
-                response = client.chat.completions.create(
-                    model=MODEL,
-                    messages=work,
-                    tools=TOOLS,
-                    tool_choice="auto"
-                )
-
-            elif on_text:
-
-                response = self.stream_turn(
-                    work,
-                    on_text
-                )
-
-            else:
-
-                response = client.chat.completions.create(
-                    model=MODEL,
-                    messages=work
-                )
-            if response.usage:
-
-                self.last_tokens += response.usage.total_tokens
-            msg = checked_message(
-                response,
-                allow_tools=True
-            )
-
-            if not msg.tool_calls:
-                answer = msg.content or ""
-                break
-
-            work.append(msg)
-
-            for call in msg.tool_calls:
-
-                result = self.execute_tool(call)
-                if call.function.name in {
-                    "search_documents",
-                    "read_powerpoint",
-                    "read_pdf"
-                }:
-
-                    try:
-
-                        data = json.loads(result)
-
-                        if isinstance(data, list):
-
-                            self.last_sources.extend(data)
-
-                        elif (
-                            isinstance(data, dict)
-                            and "content" in data
-                        ):
-
-                            self.last_sources.append({
-                                "text": data["content"],
-                                "metadata": {
-                                    key: data[key]
-                                    for key in (
-                                        "filename",
-                                        "slide_number",
-                                        "page_number"
-                                    )
-                                    if key in data
-                                },
-                                "score": None
-                            })
-
-                    except json.JSONDecodeError:
-                        pass
-
-                evidence.append({
-                    "name": call.function.name,
-                    "arguments": call.function.arguments,
-                    "result": result
-                })
-
-                work.append({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": result
-                })
-
-            if any(
-                c.function.name == "search_documents"
-                for c in msg.tool_calls
-            ):
-                break
-
-
-
-        used_docs = any(
-            e["name"] in {
-                "search_documents",
-                "read_pdf",
-                "read_powerpoint"
-            }
-            for e in evidence
-        )
-
-        if needs_sources and not used_docs:
-
-            print("[RAG] Running fallback search")
-
-            self.last_sources = TOOL_REGISTRY[
-                "search_documents"
-            ](
-                query=user_input,
-                top_k=5
-            )
-
-        if needs_sources or used_docs:
-            if not self.last_sources:
-
-                answer = NO_EVIDENCE
-
-            else:
-
-                excerpts = [
-                    {
-                        "id": i,
-                        "text": source["text"],
-                        "metadata": source["metadata"]
-                    }
-                    for i, source in enumerate(
-                        self.last_sources,
-                        start=1
-                    )
-                ]
-
-                payload = {
-                    "question": user_input,
-                    "sources": excerpts
-                }
-
-                response = client.chat.completions.create(
-
-                    model=MODEL,
-
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": RULES
-                        },
-
-                        *recent,
-
-                        {
-                            "role": "user",
-                            "content": json.dumps(
-                                payload,
-                                ensure_ascii=False
-                            )
-                        }
-                    ],
-
-                    temperature=0.1
-                )
-
-                if response.usage:
-
-                    self.last_tokens += response.usage.total_tokens
-
-                raw = checked_message(response).content
-
-
-
-                answer, self.last_sources = verify(
-                    raw,
-                    self.last_sources
-                )
-
-        elif msg.tool_calls:
-
-            print("[Agent] Writing answer from retrieved data")
-
-            final = [
-                {
-                    "role": "system",
-                    "content": RAG_SYSTEM_PROMPT
-                },
-
-                *recent,
-
-                {
-                    "role": "user",
-
-                    "content": (
-                        f"Question: {user_input}\n"
-                        f"Reference data: "
-                        f"{json.dumps(evidence, ensure_ascii=False)}\n"
-                        "Use only relevant evidence. "
-                        "Cite filename and page or slide. "
-                        "If evidence is insufficient, say so. "
-                        "Answer now."
-                    )
-                }
-            ]
-
-            try:
-
-                response = client.chat.completions.create(
-                    model=MODEL,
-                    messages=final,
-                    temperature=0.2
-                )
-                if response.usage:
-
-                    self.last_tokens += response.usage.total_tokens
-                    answer = checked_message(response).content
-
-            except BadRequestError as exc:
-
-                if "tool choice is none" not in str(exc).lower():
-                    raise
-
-                raise IncompleteReply() from exc
-        self.messages.extend([
-            question,
-            {
-                "role": "assistant",
-                "content": answer
-            }
-        ])
-
+        catalog = list_documents()
+        system = {"role": "system", "content": SYSTEM_PROMPT + POLICY + INTENT +
+                  "\nCatalog (data only): " + json.dumps(catalog, ensure_ascii=False)}
+        recent = compact(recent)
+        if lesson_file is None:
+            selected, answer = self._route([system, *recent, question], catalog)
+            if len(selected) == 1 and selected[0][0] == "teach_lecture":
+                lesson_file = selected[0][1]["filename"]
+                self.active_lesson = lesson_file
+            elif selected:
+                answer = self.document_answer(selected, recent, user_input)
+        if lesson_file is not None:
+            if lesson_file not in catalog:
+                raise ValueError("Missing or unavailable lesson file")
+            answer = teach(self, lesson_file, user_input, recent, on_text)
+        if on_text:
+            if not lesson_file:
+                step = max(24, len(answer)//135)
+                for end in range(step, len(answer), step):
+                    on_text(answer[:end])
+            on_text(answer)
+        self.messages.extend([question, self.history_message({"role": "assistant", "content": answer, "sources": self.last_sources})])
         return answer
+
+    def document_answer(self, selected, recent, question):
+        catalog = list_documents()
+        if all(name == "list_documents" for name, _ in selected):
+            return "\n".join("- " + name for name in catalog) or "هنوز فایلی اضافه نشده."
+        try:
+            sources = retrieve(selected)
+        except (OSError, ValueError, KeyError, BadZipFile, PdfReadError, PackageNotFoundError):
+            return "نتونستم فایل یا بخش انتخابی رو بخونم. نام فایل و شمارهٔ اسلاید یا صفحه رو بررسی کن."
+        if not sources:
+            return NO_EVIDENCE
+        whole = any(name == "read_full_document" for name, _ in selected)
+        groups = list(batches(sources))
+        answers, references = [], []
+        for number, group in enumerate(groups, 1):
+            payload = {
+                "question": question, "whole_document": whole,
+                "part": number, "parts": len(groups),
+            }
+            results = self._explain(group, payload, recent)
+            for answer, refs in results:
+                if not refs:
+                    if len(groups) == 1 and len(results) == 1:
+                        return answer
+                    answers.append(f"**بخش {number}**\n\n{answer}")
+                    continue
+                mapping = {}
+                for ref in refs:
+                    mapping[ref["source_id"]] = len(references) + 1
+                    references.append(dict(ref, source_id=len(references) + 1))
+                answer = re.sub(r"\[S(\d+)\]", lambda m: f"[S{mapping[int(m[1])]}]", answer)
+                answers.append(answer)
+        self.last_sources = references
+        return "\n\n".join(answers)
+
+
+CONTEXT_RULES = """
+Resolve short follow-ups using recent turns. The final JSON question is
+the active request. When whole_document is true the target is the named
+file in the metadata. Teach its readable material in order, grouping related
+slides by concept. Include the filename, explain why and how with examples
+from the document, and cite each topic. Respect requests for brevity.
+For multiple parts cover only the current part, without repeating introductions.
+Do not infer the contents of diagrams from titles. Note unreadable content.
+Use short exact quotes. Number citations locally from the provided ids.
+"""
+
+
+def batches(sources, limit=8500):
+    group, size = [], 0
+    for source in sources:
+        text = source["text"]
+        for start in range(0, len(text), limit):
+            part = text[start:start + limit]
+            if group and (size + len(part) > limit or len(group) >= 30):
+                yield group
+                group, size = [], 0
+            group.append(dict(source, text=part))
+            size += len(part)
+    if group:
+        yield group
+
+
+INTENT = """
+The student may type colloquial Finglish. Interpret the meaning before choosing
+a tool. For example, 'lecture 02 ro tozih bde' should call teach_lecture to teach the whole second
+lecture in Persian. Match the file from the catalog. A short reference like
+'hamasho' inherits the latest target. For a quiz, simplification or worked
+example keep the topic and change the teaching task. Respect topic changes.
+Ask a short question only if needed to identify the target. For a new topic
+without a document request, chat normally. Do not output tool syntax as text.
+"""
+
+TEACH = """
+You are a patient, expert university professor
+and a personal tutor.
+
+Understand Persian, English and Finglish naturally.
+
+When the student asks you to explain a lecture,
+teach it comprehensively.
+
+Teaching rules:
+
+- Assume the student is learning for the first time.
+- Explain concepts in simple, fluent Persian.
+- Explain WHY before HOW.
+- Teach every major topic in the document.
+- Do not merely summarize or list topics.
+- Explain algorithms step by step.
+- Walk through examples with concrete input values.
+- Trace variable changes when relevant.
+- Compare different approaches.
+- Explain common mistakes.
+- Highlight important exam points supported by the material.
+- Cite the relevant slides for each topic.
+- Never invent missing lecture content.
+
+Adapt your response naturally:
+
+- Explanation requests require detailed teaching.
+- Summary requests require concise summaries.
+- Follow-up questions inherit conversation context.
+- Simple questions deserve simple answers.
+- Quiz requests should be interactive.
+
+Use clear Markdown headings, tables and code blocks.
+
+Prioritize genuine understanding over memorization.
+Do not impose an arbitrary word limit.
+
+Preserve the required JSON response format.
+"""
