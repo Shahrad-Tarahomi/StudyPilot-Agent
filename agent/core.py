@@ -2,13 +2,14 @@ from agent.lessons import teach, compact
 # StudyPilot recovery v2
 import json
 import re
+import time
 from agent.api_errors import (
     checked_message,
     IncompleteReply
 )
 from tools.file_manager import list_documents
 from pptx.exc import PackageNotFoundError
-from openai import LengthFinishReasonError, BadRequestError
+from openai import LengthFinishReasonError, BadRequestError, RateLimitError
 from rag.grounding import UNVERIFIED
 from config import client, MODEL
 from agent.prompts import SYSTEM_PROMPT
@@ -62,7 +63,18 @@ class StudyAgent:
         if stage == "routing":
             options.update(tools=TOOLS, tool_choice="auto")
         try:
-            response = client.chat.completions.create(**options)
+            for wait_try in range(5):
+                try:
+                    response = client.chat.completions.create(**options)
+                    break
+                except RateLimitError as exc:
+                    # Free-tier per-minute limit: wait and resume. Very long waits are a daily limit.
+                    wait = float(exc.response.headers.get("retry-after") or 20)
+                    if wait_try == 4 or wait > 90:
+                        print(f"[StudyPilot] rate limit, retry-after={wait:.0f}s: {exc.message}")
+                        raise
+                    print(f"[StudyPilot] rate limit: waiting {wait:.0f}s")
+                    time.sleep(wait + 1)
         except LengthFinishReasonError as exc:
             raise IncompleteReply("length", stage) from exc
         except BadRequestError as exc:
