@@ -95,7 +95,7 @@ def retrieve(selected):
 POLICY += """
 An explicit switch to a new lecture replaces the previous target. Use previous
 source locations only when relevant. A bare number after a clarification is
-the missing field, not a new unrelated topic. For "next" use the previous
+the missing field, not a new unrelated topic. For a single "next" slide use the previous
 slide/page when unique. If different documents remain plausible, ask which.
 When the user changes scope from a slide to the whole lecture, use the whole
 file. If they only want a simpler explanation of that slide, keep its scope.

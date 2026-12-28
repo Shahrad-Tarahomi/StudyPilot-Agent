@@ -1,4 +1,4 @@
-# StudyPilot-Agent
+# StudyPilot — Agentic RAG Study Assistant
 
 StudyPilot is a Persian-first study assistant for your PDFs and PowerPoint slides. Ask a general question or look up a concept across several files. Open **Sources** to compare the answer with the text of a page or slide.
 

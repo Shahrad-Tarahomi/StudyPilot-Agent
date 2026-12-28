@@ -70,3 +70,14 @@ def test_changed_target():
     names = ["Lecture 02.pptx", "Lecture 08.pptx"]
     selected = select_tools([call("read_powerpoint", filename=names[1], slide_number=43)], names)
     assert selected == [("read_powerpoint", {"filename": names[1], "slide_number":43})]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("lecture 8 az slide 58 be bad", (58, 9999)),
+    ("lecture 8 ta slide 48", (1, 48)),
+    ("اسلاید ۱۰ تا ۲۰", (10, 20)),
+    ("slide 58 ro tozih bde", None),
+])
+def test_slide_range(text, expected):
+    from agent.routing import slide_range
+    assert slide_range(text) == expected
