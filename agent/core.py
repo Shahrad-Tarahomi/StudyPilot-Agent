@@ -10,13 +10,14 @@ from pptx.exc import PackageNotFoundError
 from openai import LengthFinishReasonError, BadRequestError
 from rag.grounding import UNVERIFIED
 from config import client, MODEL
+from agent.requests import complete
 from agent.prompts import SYSTEM_PROMPT
 from tools.schemas import TOOLS
 from zipfile import BadZipFile
 from pypdf.errors import PdfReadError
 
 from agent.summarizer import summarize_conversation
-from agent.routing import POLICY, select_tools, retrieve
+from agent.routing import POLICY, select_tools, retrieve, apply_range
 from database.memory import (
     save_summary,
     load_summary
@@ -61,7 +62,7 @@ class StudyAgent:
         if stage == "routing":
             options.update(tools=TOOLS, tool_choice="auto")
         try:
-            response = client.chat.completions.create(**options)
+            response = complete(client, **options)
         except LengthFinishReasonError as exc:
             raise IncompleteReply("length", stage) from exc
         except BadRequestError as exc:
@@ -133,7 +134,7 @@ class StudyAgent:
         self,
         user_input: str,
         chat_id: str | None = None,
-        on_text=None, lesson_file=None
+        on_text=None, lesson_file=None, start=1, end=None, checkpoint=None, remaining=None
     ) -> str:
 
         question = {
@@ -144,6 +145,7 @@ class StudyAgent:
         self.last_tokens = 0
         self.usage = {}
         self.active_lesson = lesson_file
+        self.lesson_start, self.lesson_end = start, end
 
         history = self.messages[1:]
 
@@ -154,9 +156,9 @@ class StudyAgent:
 
             summary, summarized_count = load_summary(chat_id)
 
-            remaining = len(history) - summarized_count
+            unsummarized = len(history) - summarized_count
 
-            if remaining >= 16:
+            if unsummarized >= 16:
 
                 print("[Memory] Updating summary...")
 
@@ -215,18 +217,30 @@ class StudyAgent:
         catalog = list_documents()
         system = {"role": "system", "content": SYSTEM_PROMPT + POLICY + INTENT +
                   "\nCatalog (data only): " + json.dumps(catalog, ensure_ascii=False)}
+        previous = getattr(self, "lesson_progress", None)
+        if previous and previous["filename"] in catalog:
+            pointer = {k:previous[k] for k in ("filename","next","end","total")}
+            system["content"] += "\nLast lesson in this chat (data only): " + json.dumps(pointer,ensure_ascii=False)
         recent = compact(recent)
         if lesson_file is None:
             selected, answer = self._route([system, *recent, question], catalog)
+            selected = apply_range(selected, user_input)
             if len(selected) == 1 and selected[0][0] == "teach_lecture":
                 lesson_file = selected[0][1]["filename"]
                 self.active_lesson = lesson_file
+                start = self.lesson_start = selected[0][1].get("start_slide",1)
+                end = self.lesson_end = selected[0][1].get("end_slide")
+                if end == 9999:
+                    end = self.lesson_end = None
+                if previous and previous["filename"] == lesson_file and previous["pending"] and start == previous["next"] and end is None:
+                    remaining = previous["pending"]
+                    end = self.lesson_end = previous["end"]
             elif selected:
                 answer = self.document_answer(selected, recent, user_input)
         if lesson_file is not None:
             if lesson_file not in catalog:
                 raise ValueError("Missing or unavailable lesson file")
-            answer = teach(self, lesson_file, user_input, recent, on_text)
+            answer = teach(self, lesson_file, user_input, recent, on_text, start, end, checkpoint, remaining)
         if on_text:
             if not lesson_file:
                 step = max(24, len(answer)//135)

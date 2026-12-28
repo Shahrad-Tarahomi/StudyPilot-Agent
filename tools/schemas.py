@@ -147,10 +147,12 @@ TOOLS.append({
     "type": "function",
     "function": {
         "name": "teach_lecture",
-        "description": "Teach one entire lecture or explain a named lecture in Persian, slide by slide. Use this alone.",
+        "description": "Teach one entire lecture or explain a named lecture in Persian, slide by slide, optionally only a slide range. Use this alone.",
         "parameters": {
             "type": "object",
-            "properties": {"filename": {"type":"string"}},
+            "properties": {"filename": {"type":"string"},
+                "start_slide": {"type":"integer", "minimum": 1, "description": "First slide, 1 if not specified"},
+                "end_slide": {"type":"integer", "minimum": 1, "description": "Last slide, 9999 if not specified"}},
             "required": ["filename"],
             "additionalProperties": False
         }

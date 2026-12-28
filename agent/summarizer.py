@@ -1,3 +1,4 @@
+from agent.requests import complete
 import json
 
 from config import client, MODEL
@@ -37,7 +38,7 @@ def summarize_conversation(
     previous_summary: str = ""
 ) -> tuple[str, int]:
 
-    response = client.chat.completions.create(
+    response = complete(client,
 
         model=MODEL,
 

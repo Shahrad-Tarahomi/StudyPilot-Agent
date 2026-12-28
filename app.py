@@ -1,3 +1,5 @@
+from config import PROVIDER, MODEL
+from database.memory import checkpoint_turn
 from uuid import uuid4
 from database.memory import rename_chat
 from database.memory import (
@@ -202,7 +204,7 @@ with st.sidebar:
 
     st.title("🎓 StudyPilot")
 
-    st.caption("Your AI Academic Assistant")
+    st.caption(f"{PROVIDER} · {MODEL}")
 
     if st.button("➕ New Chat", width="stretch"):
 
@@ -536,6 +538,13 @@ def display_sources(sources):
 
                     st.caption("Original document text")
                 st.text(source["text"])
+def last_lesson():
+    for message in reversed(st.session_state.messages):
+        for ref in message.get("sources") or []:
+            if ref.get("lesson_progress"):
+                return ref["lesson_progress"]
+    return None
+
 # Main page
 st.title("StudyPilot AI")
 
@@ -545,13 +554,29 @@ st.caption(
 
 
 lesson_file = None
+start, end, remaining = 1, None, None
 options = [f for f in list_documents() if f.lower().endswith((".pptx", ".pdf"))]
+previous = last_lesson()
+st.session_state.agent.lesson_progress = previous
+if previous and previous["filename"] in options and previous["next"] <= previous["total"]:
+    label = "اسلاید" if previous["filename"].lower().endswith(".pptx") else "صفحه"
+    if st.button(f"ادامه از {label} {previous['next']} · {previous['filename']}", key="continue_lesson"):
+        lesson_file, start = previous["filename"], previous["next"]
+        if previous["pending"]:
+            end, remaining = previous["end"], previous["pending"]
 if options:
     with st.expander("تدریس کامل جزوه", icon=":material/school:"):
         chosen = st.selectbox("فایل درس", options)
-        st.caption("متن فایل برای تدریس به مدل فرستاده می‌شه. درس کامل چند درخواست مصرف می‌کنه.")
+        first = st.number_input("شروع از اسلاید یا صفحه", min_value=1, value=1, step=1,
+                                key=f"first_{st.session_state.chat_id}_{chosen}")
+        last = st.number_input("پایان (صفر یعنی تا آخر فایل)", min_value=0, value=0, step=1,
+                               key=f"last_{st.session_state.chat_id}_{chosen}")
+        st.caption("متن انتخاب‌شده برای تدریس به مدل فرستاده می‌شه. پیشرفت هر بخش در همین چت ذخیره می‌شه.")
         if st.button("شروع تدریس", icon=":material/play_arrow:"):
-            lesson_file = chosen
+            if last and last < first:
+                st.warning("پایان بازه باید بزرگ‌تر یا مساوی شروع باشه.")
+            else:
+                lesson_file, start, end = chosen, first, last or None
 
 # Display previous messages
 
@@ -575,6 +600,9 @@ for message in st.session_state.messages:
                 )
                 if message.get("usage"):
                     st.caption(" · ".join(f"{key} {count:,}" for key,count in message["usage"].items()))
+notice = st.session_state.pop("lesson_notice", None)
+if notice and notice[0] == st.session_state.chat_id:
+    st.warning(notice[1] + " بخش‌های آماده ذخیره شدن. برای ادامه دکمهٔ بالای چت رو بزن.")
 # Keep the failed question in this conversation only.
 failed = st.session_state.get("failed_turn")
 if failed and failed["chat_id"] != st.session_state.chat_id:
@@ -582,7 +610,10 @@ if failed and failed["chat_id"] != st.session_state.chat_id:
     failed = None
 prompt = st.chat_input("سؤالت رو اینجا بنویس...")
 if lesson_file:
-    prompt = f"فایل {lesson_file} رو از اول تا آخر با مثال درس بده."
+    target = end or "آخر"
+    prompt = f"فایل {lesson_file} رو از بخش {start} تا {target} با مثال درس بده."
+    if remaining:
+        prompt += " فقط بخش‌های باقی‌مانده."
 if failed and not prompt:
     with st.chat_message("user"):
         st.markdown(failed["prompt"])
@@ -603,6 +634,8 @@ retry = st.session_state.pop("retry_turn", None)
 if retry and retry["chat_id"] == st.session_state.chat_id and not prompt:
     prompt = retry["prompt"]
     lesson_file = retry.get("file")
+    start, end = retry.get("start",1), retry.get("end")
+    remaining = retry.get("remaining")
 if prompt:
     st.session_state.pop("failed_turn", None)
     with st.chat_message("user"):
@@ -618,6 +651,10 @@ if prompt:
     agent.lesson_gaps = []
     agent.lesson_originals = []
     previous_length = len(agent.messages)
+    saved = {"id": None}
+    def checkpoint(text, refs):
+        saved["id"] = checkpoint_turn(st.session_state.chat_id, prompt, text, refs, saved["id"])
+
 
     with st.chat_message("assistant"):
 
@@ -643,15 +680,12 @@ if prompt:
                 answer = agent.chat(
                     prompt,
                     chat_id=st.session_state.chat_id,
-                    lesson_file=lesson_file, on_text=update_response
+                    lesson_file=lesson_file, on_text=update_response,
+                    start=start, end=end, remaining=remaining, checkpoint=checkpoint
                 )
 
-                save_turn(
-                    st.session_state.chat_id,
-                    prompt,
-                    answer,
-                    agent.last_sources
-                )
+                if saved["id"] is None:
+                    save_turn(st.session_state.chat_id, prompt, answer, agent.last_sources)
 
             placeholder.markdown(answer)
 
@@ -676,8 +710,17 @@ if prompt:
             notice = error_message(error)
             if getattr(error,"reason",None) == "missing_evidence" and agent.lesson_gaps:
                 positions = "، ".join(map(str,dict.fromkeys(agent.lesson_gaps)))
-                notice = f"بخش‌های باقی‌مانده {positions} هستند. برای تکمیلشون «تلاش دوباره» رو بزن."
+                notice = f"بخش‌های باقی‌مانده {positions} هستند. "
+            if saved["id"] is not None:
+                history = load_chat(st.session_state.chat_id)
+                st.session_state.messages = history
+                agent.messages = [agent.messages[0], *(agent.history_message(m) for m in history)]
+                st.session_state.lesson_notice = (st.session_state.chat_id, notice)
+                st.rerun()
             st.session_state.failed_turn = {
+                "start": getattr(agent,"lesson_start",start),
+                "end": getattr(agent,"lesson_end",end),
+                "remaining": remaining,
                 "preview": agent.lesson_preview,
                 "originals": agent.lesson_originals,
                 "refs": agent.last_sources if agent.lesson_preview else [],

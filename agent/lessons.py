@@ -159,11 +159,23 @@ def explain_block(request, cache, rows, goal, context, filename):
         run(retry[start:start+3], 1)
 
 
-def teach(agent, filename, goal, history, on_text):
+def teach(agent, filename, goal, history, on_text, start=1, end=None,
+          checkpoint=None, remaining=None):
     rows = read_full_document(filename)
     if not rows:
         return "از این فایل متنی استخراج نشد. برای اسلایدهای تصویری باید متن تصویر هم خوانده بشه."
+    total = rows[0]["metadata"]["total_parts"]
+    end = total if end is None or end == 9999 else end
+    if not (type(start) is int and type(end) is int and 1 <= start <= end <= total):
+        return f"این فایل {total} بخش داره. بازه‌ای بین ۱ تا {total} انتخاب کن."
+    wanted = set(range(start, end+1))
+    if remaining is not None:
+        wanted.intersection_update(remaining)
+    rows = [r for r in rows if location(r) in wanted]
+    if not rows:
+        return "در بازهٔ انتخابی متنی برای تدریس پیدا نشد."
     groups = list(blocks(rows))
+    positions = [location(r) for group in groups for r in group]
     context = compact(history[-3:], 1000)
     stamp = hashlib.sha256(json.dumps([filename, goal, context, rows],
                                        ensure_ascii=False).encode()).hexdigest()
@@ -172,9 +184,8 @@ def teach(agent, filename, goal, history, on_text):
     cache = agent._lesson_items
     meta = rows[0]["metadata"]
     label = {"pptx":"اسلاید","pdf":"صفحه"}.get(meta["file_type"],"بخش")
-    total = meta["total_parts"]
-    missing = sorted(set(range(1, total+1)) - {location(r) for r in rows})
-    pieces, refs = [f"## {filename}"], []
+    missing = sorted(wanted - {location(r) for r in rows})
+    pieces, refs = [f"## {filename}\n\n{label} {start} تا {end}"], []
     if missing:
         pieces.append("متن قابل استخراج نداشتند — " + label + " " + "، ".join(map(str,missing)))
     offset = 0
@@ -190,6 +201,7 @@ def teach(agent, filename, goal, history, on_text):
             explain_block(agent._request,cache,block,goal,context,filename)
         finally:
             # Even a failed retry or interrupted connection must not hide earlier work.
+            before = len(pieces)
             for i, row in block.items():
                 item = cache.get(i)
                 if item is None:
@@ -201,12 +213,20 @@ def teach(agent, filename, goal, history, on_text):
                 if item["example"]:
                     body += "\n\n**مثال آموزشی**\n\n" + item["example"]
                 pieces.append(body)
-                if on_text:
-                    on_text("\n\n".join(pieces))
                 refs.append(dict(row, source_id=sid, quote=item["quote"]))
             agent.last_sources = refs
             if refs:
                 agent.lesson_preview = "\n\n".join(pieces)
+                pending = sorted(set(agent.lesson_gaps).union(positions[offset:]))
+                progress = {"filename":filename, "start":start, "end":end, "total":total,
+                            "pending":pending, "next":pending[0] if pending else end+1}
+                refs[0]["lesson_progress"] = progress
+                agent.lesson_progress = progress
+                if checkpoint:
+                    checkpoint(agent.lesson_preview, refs)
+                if on_text:
+                    for stop in range(before+1, len(pieces)+1):
+                        on_text("\n\n".join(pieces[:stop]))
     if agent.lesson_gaps:
         raise IncompleteReply("missing_evidence", "lesson")
     return "\n\n".join(pieces)

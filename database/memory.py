@@ -183,3 +183,19 @@ def load_summary(chat_id):
             return row[0], row[1]
 
         return "", 0
+def checkpoint_turn(chat_id, question, answer, sources, turn_id=None):
+    """Persist a growing answer in one row. Never overwrite another turn."""
+    data = json.dumps(sources, ensure_ascii=False)
+    with closing(sqlite3.connect(DB)) as db, db:
+        if turn_id is None:
+            return db.execute(
+                "INSERT INTO turns(chat_id, question, answer, sources) VALUES(?,?,?,?)",
+                (chat_id, question, answer, data)
+            ).lastrowid
+        result = db.execute(
+            "UPDATE turns SET answer=?, sources=? WHERE id=? AND chat_id=? AND question=?",
+            (answer, data, turn_id, chat_id, question)
+        )
+        if result.rowcount != 1:
+            raise RuntimeError("Lesson no longer belongs to this chat")
+        return turn_id

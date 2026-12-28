@@ -1,3 +1,4 @@
+import re
 """Use the model's tool selections, validating arguments locally."""
 import json
 from tools.schemas import TOOLS
@@ -13,7 +14,9 @@ part of a named lecture, call teach_lecture alone with its catalog name.
 Use this also for follow-ups requesting the whole lesson.
 For a summary, comparison, quiz or brief review of an entire document,
 use read_full_document instead. For multiple files use read_full_document.
-For one slide/page use read_powerpoint/read_pdf. If the file is ambiguous
+For one slide/page use read_powerpoint/read_pdf.
+For a range ("up to slide 48", "from slide 58 on", "az slide 58 be bad")
+call teach_lecture with start_slide and end_slide. If the file is ambiguous
 and not resolved by history, ask one short clarification in Persian.
 For a topic in the course notes call search_documents with focused
 bilingual queries. Never answer a document question from memory.
@@ -22,6 +25,38 @@ For ordinary conversation or general tutoring reply directly, briefly
 unless asked for detail. An exam announcement is not a request for a lesson.
 """
 
+def slide_range(text):
+    """Return (start, end) when the student asks for a slide range, else None."""
+    t = text.lower().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).replace("\u200c", " ")
+    slide = r"(?:slides?|اسلاید)\s*(\d+)"
+    m = re.search(slide + r"\s*(?:ta|تا|to|-)\s*(?:slide|اسلاید)?\s*(\d+)", t)
+    if m:
+        return int(m[1]), int(m[2])
+    m = re.search(slide + r"\s*(?:(?:be|به)\s*(?:bad|بعد)|onwards?)", t) or re.search(r"from\s+" + slide, t)
+    if m:
+        return int(m[1]), 9999
+    m = re.search(r"(?:ta|تا|up to|until)\s+" + slide, t)
+    if m:
+        return 1, int(m[1])
+    return None
+
+
+def apply_range(selected, text):
+    """A range request always teaches that range, whichever file tool was picked."""
+    if len(selected) != 1 or selected[0][0] not in {"teach_lecture", "read_powerpoint", "read_pdf"}:
+        return selected
+    span = slide_range(text)
+    files = {args["filename"] for _, args in selected if "filename" in args}
+    if not span or len(files) != 1:
+        return selected
+    name = files.pop()
+    if not name.lower().endswith((".pptx", ".pdf")):
+        return selected
+    args = selected[0][1]
+    end = span[1] if span[1] != 9999 else args.get("end_slide", 9999)
+    return [("teach_lecture", {"filename": name, "start_slide": span[0], "end_slide": end})]
+
+
 def select_tools(calls, catalog):
     schemas = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
     selected = []
@@ -29,7 +64,7 @@ def select_tools(calls, catalog):
         name = call.function.name
         args = json.loads(call.function.arguments)
         schema = schemas.get(name)
-        if not schema or not isinstance(args, dict) or set(args) != set(schema["required"]):
+        if not schema or not isinstance(args, dict) or not set(schema["required"]) <= set(args) <= set(schema["properties"]):
             raise ValueError("Invalid tool arguments")
         for key, value in args.items():
             kind = schema["properties"][key]["type"]
@@ -64,4 +99,11 @@ the missing field, not a new unrelated topic. For "next" use the previous
 slide/page when unique. If different documents remain plausible, ask which.
 When the user changes scope from a slide to the whole lecture, use the whole
 file. If they only want a simpler explanation of that slide, keep its scope.
+"""
+
+POLICY += """
+For a continuation, use the last lesson filename and next position if known.
+Use teach_lecture with start_slide and optional end_slide, both inclusive.
+If the student supplies a filename after a clarification, retain the earlier
+range. A new explicit target overrides the saved position.
 """
